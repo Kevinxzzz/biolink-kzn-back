@@ -38,6 +38,9 @@ describe("Category Module", () => {
                 findFirst: jest.fn(),
                 update: jest.fn(),
                 updateMany: jest.fn()
+            },
+            urlSchedule: {
+                updateMany: jest.fn()
             }
         };
         prisma_1.prisma.$transaction.mockImplementation(async (cb) => {
@@ -167,6 +170,7 @@ describe("Category Module", () => {
                 timerInMinutes: 30
             });
             expect(mockTx.$queryRaw).toHaveBeenCalled();
+            expect(mockTx.urlSchedule.updateMany).not.toHaveBeenCalled();
             expect(mockTx.categoryRotation.update).toHaveBeenCalledWith({
                 where: { categoryId: "cat1" },
                 data: expect.objectContaining({
@@ -182,6 +186,7 @@ describe("Category Module", () => {
             await (0, category_service_1.updateCategoryRotationConfig)("cat1", "ent1", {
                 toggleType: "MANUAL"
             });
+            expect(mockTx.urlSchedule.updateMany).not.toHaveBeenCalled();
             expect(mockTx.categoryRotation.update).toHaveBeenCalledWith({
                 where: { categoryId: "cat1" },
                 data: expect.objectContaining({
@@ -239,10 +244,75 @@ describe("Category Module", () => {
             });
             expect(result).toEqual({ toggleType: "TIMER" });
         });
-        it("19. getRotationType deve retornar null quando nenhum registro for encontrado", async () => {
+        it("19. getRotationType deve retornar null quando nenhum registro for encontrado para a empresa (sem fallback cross-tenant)", async () => {
             prisma_1.prisma.categoryRotation.findFirst.mockResolvedValue(null);
-            const result = await (0, category_service_1.getRotationType)();
+            const result = await (0, category_service_1.getRotationType)("ent1");
+            expect(prisma_1.prisma.categoryRotation.findFirst).toHaveBeenCalledTimes(1);
+            expect(prisma_1.prisma.categoryRotation.findFirst).toHaveBeenCalledWith({
+                where: { enterpriseCategory: { enterpriseId: "ent1" } },
+                select: {
+                    toggleType: true,
+                    limitClicks: true,
+                    timerInMinutes: true,
+                    timerStartedAt: true
+                }
+            });
             expect(result).toBeNull();
+        });
+        it("20. updateCategoryRotationConfig deve desativar agendamentos vencidos ao ativar SCHEDULE", async () => {
+            mockTx.$queryRaw.mockResolvedValue([{ id: "cat1" }]);
+            mockTx.categoryRotation.update.mockResolvedValue({ toggleType: "SCHEDULE" });
+            await (0, category_service_1.updateCategoryRotationConfig)("cat1", "ent1", {
+                toggleType: "SCHEDULE"
+            });
+            expect(mockTx.urlSchedule.updateMany).toHaveBeenCalledWith({
+                where: {
+                    active: true,
+                    dateTime: { lte: expect.any(Date) },
+                    enterpriseUrl: { categoryId: "cat1" }
+                },
+                data: {
+                    active: false,
+                    updateAt: expect.any(Date)
+                }
+            });
+            expect(mockTx.categoryRotation.update).toHaveBeenCalledWith({
+                where: { categoryId: "cat1" },
+                data: expect.objectContaining({
+                    toggleType: "SCHEDULE",
+                    limitClicks: null,
+                    timerInMinutes: null,
+                    timerStartedAt: null
+                })
+            });
+        });
+        it("21. updateAllCategoriesRotationConfig deve desativar agendamentos vencidos de todas as categorias ao ativar SCHEDULE", async () => {
+            mockTx.$queryRaw.mockResolvedValue([{ id: "cat1" }, { id: "cat2" }]);
+            mockTx.categoryRotation.updateMany.mockResolvedValue({ count: 2 });
+            const result = await (0, category_service_1.updateAllCategoriesRotationConfig)("ent1", {
+                toggleType: "SCHEDULE"
+            });
+            expect(mockTx.urlSchedule.updateMany).toHaveBeenCalledWith({
+                where: {
+                    active: true,
+                    dateTime: { lte: expect.any(Date) },
+                    enterpriseUrl: { categoryId: { in: ["cat1", "cat2"] } }
+                },
+                data: {
+                    active: false,
+                    updateAt: expect.any(Date)
+                }
+            });
+            expect(mockTx.categoryRotation.updateMany).toHaveBeenCalledWith({
+                where: { categoryId: { in: ["cat1", "cat2"] } },
+                data: expect.objectContaining({
+                    toggleType: "SCHEDULE",
+                    limitClicks: null,
+                    timerInMinutes: null,
+                    timerStartedAt: null
+                })
+            });
+            expect(result).toEqual({ count: 2 });
         });
     });
 });
