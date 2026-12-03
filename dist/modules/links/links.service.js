@@ -278,7 +278,7 @@ exports.reorderLinks = reorderLinks;
  * na mesma categoria, evitando cliques repetitivos e metralhamento de botão.
  */
 const processClickAndRedirect = async (categoryId, options) => {
-    const { influencerSlug, shouldCountClick, visitorPayload } = options;
+    const { shouldCountClick, visitorPayload } = options;
     const category = await prisma_1.prisma.enterpriseCategory.findUnique({
         where: { id: categoryId }
     });
@@ -333,86 +333,52 @@ const processClickAndRedirect = async (categoryId, options) => {
         return { url: activeLink.url, updatedVisitorPayload };
     }
     // ─── Fluxo normal de contabilização (visitante inédito) ─────────────────────
-    let influencerKeyToRollback = null;
-    if (influencerSlug) {
-        try {
-            const influencer = await prisma_1.prisma.influencer.findFirst({
-                where: { slug: influencerSlug, enterpriseId }
-            });
-            if (influencer) {
-                const influencerKey = `influencer_clicks:${enterpriseId}:${influencer.id}`;
-                await redis_1.redis.incr(influencerKey);
-                influencerKeyToRollback = influencerKey;
-            }
-        }
-        catch (error) {
-            console.error(`Erro ao incrementar clique do influenciador ${influencerSlug}:`, error);
-        }
-    }
+    // A métrica de acessos do influenciador NÃO é contabilizada aqui: ela pertence
+    // exclusivamente à página pública do influenciador (GET /influencers/public/:slug).
     const key = `clicks:${enterpriseId}:${categoryId}`;
     let compensatedAmount = 0;
-    try {
-        const link = await prisma_1.prisma.enterpriseUrl.findFirst({
-            where: { enterpriseId, categoryId, active: true },
-        });
-        if (!link) {
-            throw new appError_1.AppError("Nenhum link ativo encontrado para esta categoria.", 404);
+    const link = await prisma_1.prisma.enterpriseUrl.findFirst({
+        where: { enterpriseId, categoryId, active: true },
+    });
+    if (!link) {
+        throw new appError_1.AppError("Nenhum link ativo encontrado para esta categoria.", 404);
+    }
+    const config = await prisma_1.prisma.categoryRotation.findFirst({
+        where: { categoryId }
+    });
+    if (!config) {
+        await redis_1.redis.incr(key);
+        return { url: link.url, updatedVisitorPayload };
+    }
+    let shouldRotate = false;
+    if (config.toggleType === "LIMITCLICKS" && config.limitClicks) {
+        const luaResult = await redis_1.redis.eval(CHECK_LIMIT_LUA_SCRIPT, 1, key, link.countClicks, config.limitClicks);
+        if (luaResult === -1) {
+            shouldRotate = true;
         }
-        const config = await prisma_1.prisma.categoryRotation.findFirst({
-            where: { categoryId }
-        });
-        if (!config) {
-            await redis_1.redis.incr(key);
+        else {
             return { url: link.url, updatedVisitorPayload };
         }
-        let shouldRotate = false;
-        if (config.toggleType === "LIMITCLICKS" && config.limitClicks) {
-            const luaResult = await redis_1.redis.eval(CHECK_LIMIT_LUA_SCRIPT, 1, key, link.countClicks, config.limitClicks);
-            if (luaResult === -1) {
-                shouldRotate = true;
-            }
-            else {
-                return { url: link.url, updatedVisitorPayload };
-            }
-        }
-        if (shouldRotate) {
-            try {
-                const result = await prisma_1.prisma.$transaction(async (tx) => {
-                    await tx.$executeRaw `SELECT id FROM "enterprise_category" WHERE "id" = ${categoryId}::uuid FOR UPDATE`;
-                    const currentActive = await tx.enterpriseUrl.findFirst({
-                        where: { enterpriseId, categoryId, active: true }
-                    });
-                    if (currentActive?.id !== link.id) {
-                        return { rotatedByUs: false, consolidatedByUs: false, link: currentActive || link };
-                    }
-                    const nextLink = await (0, linkUtils_1.getNextEligibleLink)(tx, enterpriseId, categoryId, link);
-                    const redisCountStrTx = await redis_1.redis.get(key);
-                    const pending = redisCountStrTx ? parseInt(redisCountStrTx, 10) : 0;
-                    if (!nextLink) {
-                        if (pending > 0) {
-                            await tx.enterpriseUrl.update({
-                                where: { id: link.id },
-                                data: { countClicks: { increment: pending }, updateAt: new Date() }
-                            });
-                            const referenceDate = (0, dateUtils_1.getTodayBRTReferenceDate)();
-                            await tx.enterpriseCountDailyClicks.upsert({
-                                where: { enterpriseId_referenceDate: { enterpriseId, referenceDate } },
-                                create: { enterpriseId, referenceDate, dailyClicks: pending, createAt: new Date(), updateAt: new Date() },
-                                update: { dailyClicks: { increment: pending }, updateAt: new Date() }
-                            });
-                            compensatedAmount = pending;
-                            const evalResult = await redis_1.redis.eval(DECR_LUA_SCRIPT, 1, key, pending);
-                            if (evalResult === 0)
-                                compensatedAmount = 0;
-                        }
-                        return { rotatedByUs: false, consolidatedByUs: true, link };
-                    }
-                    const actualClicksRegistered = link.countClicks + pending;
-                    await tx.enterpriseUrl.update({
-                        where: { id: link.id },
-                        data: { active: false, countClicks: actualClicksRegistered, updateAt: new Date() }
-                    });
+    }
+    if (shouldRotate) {
+        try {
+            const result = await prisma_1.prisma.$transaction(async (tx) => {
+                await tx.$executeRaw `SELECT id FROM "enterprise_category" WHERE "id" = ${categoryId}::uuid FOR UPDATE`;
+                const currentActive = await tx.enterpriseUrl.findFirst({
+                    where: { enterpriseId, categoryId, active: true }
+                });
+                if (currentActive?.id !== link.id) {
+                    return { rotatedByUs: false, consolidatedByUs: false, link: currentActive || link };
+                }
+                const nextLink = await (0, linkUtils_1.getNextEligibleLink)(tx, enterpriseId, categoryId, link);
+                const redisCountStrTx = await redis_1.redis.get(key);
+                const pending = redisCountStrTx ? parseInt(redisCountStrTx, 10) : 0;
+                if (!nextLink) {
                     if (pending > 0) {
+                        await tx.enterpriseUrl.update({
+                            where: { id: link.id },
+                            data: { countClicks: { increment: pending }, updateAt: new Date() }
+                        });
                         const referenceDate = (0, dateUtils_1.getTodayBRTReferenceDate)();
                         await tx.enterpriseCountDailyClicks.upsert({
                             where: { enterpriseId_referenceDate: { enterpriseId, referenceDate } },
@@ -424,34 +390,46 @@ const processClickAndRedirect = async (categoryId, options) => {
                         if (evalResult === 0)
                             compensatedAmount = 0;
                     }
-                    const activatedLink = await tx.enterpriseUrl.update({
-                        where: { id: nextLink.id },
-                        data: { active: true, countClicks: 0, updateAt: new Date() }
-                    });
-                    return { rotatedByUs: true, consolidatedByUs: false, link: activatedLink };
+                    return { rotatedByUs: false, consolidatedByUs: true, link };
+                }
+                const actualClicksRegistered = link.countClicks + pending;
+                await tx.enterpriseUrl.update({
+                    where: { id: link.id },
+                    data: { active: false, countClicks: actualClicksRegistered, updateAt: new Date() }
                 });
-                if (result.rotatedByUs || result.consolidatedByUs || (!result.rotatedByUs && !result.consolidatedByUs)) {
-                    await redis_1.redis.incr(key);
+                if (pending > 0) {
+                    const referenceDate = (0, dateUtils_1.getTodayBRTReferenceDate)();
+                    await tx.enterpriseCountDailyClicks.upsert({
+                        where: { enterpriseId_referenceDate: { enterpriseId, referenceDate } },
+                        create: { enterpriseId, referenceDate, dailyClicks: pending, createAt: new Date(), updateAt: new Date() },
+                        update: { dailyClicks: { increment: pending }, updateAt: new Date() }
+                    });
+                    compensatedAmount = pending;
+                    const evalResult = await redis_1.redis.eval(DECR_LUA_SCRIPT, 1, key, pending);
+                    if (evalResult === 0)
+                        compensatedAmount = 0;
                 }
-                return { url: result.link.url, updatedVisitorPayload };
+                const activatedLink = await tx.enterpriseUrl.update({
+                    where: { id: nextLink.id },
+                    data: { active: true, countClicks: 0, updateAt: new Date() }
+                });
+                return { rotatedByUs: true, consolidatedByUs: false, link: activatedLink };
+            });
+            if (result.rotatedByUs || result.consolidatedByUs || (!result.rotatedByUs && !result.consolidatedByUs)) {
+                await redis_1.redis.incr(key);
             }
-            catch (err) {
-                if (compensatedAmount > 0) {
-                    await redis_1.redis.incrby(key, compensatedAmount);
-                }
-                throw err;
+            return { url: result.link.url, updatedVisitorPayload };
+        }
+        catch (err) {
+            if (compensatedAmount > 0) {
+                await redis_1.redis.incrby(key, compensatedAmount);
             }
+            throw err;
         }
-        // Fluxo Normal (MANUAL, TIMER, SCHEDULE)
-        await redis_1.redis.incr(key);
-        return { url: link.url, updatedVisitorPayload };
     }
-    catch (error) {
-        if (influencerKeyToRollback) {
-            await redis_1.redis.decr(influencerKeyToRollback).catch(e => console.error("Erro no rollback do influenciador:", e));
-        }
-        throw error;
-    }
+    // Fluxo Normal (MANUAL, TIMER, SCHEDULE)
+    await redis_1.redis.incr(key);
+    return { url: link.url, updatedVisitorPayload };
 };
 exports.processClickAndRedirect = processClickAndRedirect;
 const simulateEfootballClick = async (enterpriseId) => {

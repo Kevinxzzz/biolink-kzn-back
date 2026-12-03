@@ -3,6 +3,13 @@ import { AppError } from "../../shared/errors/appError";
 import { createInfluencerZod, updateInfluencerZod } from "../../shared/zod/influencer.zod";
 import * as influencerService from "./influencer.service";
 import { extractDomain, extractBaseUrl } from "../../shared/utils/domain";
+import { isAuthenticatedByCookie } from "../../shared/middlewares/authenticate";
+import {
+    InfluencerVisitorCookiePayload,
+    parseInfluencerVisitorPayload,
+    readInfluencerVisitorCookie,
+    setInfluencerVisitorCookie,
+} from "../../shared/utils/cookie";
 
 export const getPublicBySlug = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -16,9 +23,22 @@ export const getPublicBySlug = async (req: Request, res: Response, next: NextFun
             return next(new AppError("Slug não informado.", 400));
         }
 
-        const result = await influencerService.getPublicInfluencerBySlug(slug, domain);
+        // Usuários autenticados nunca contabilizam acesso: a cookie de visitante não é lida nem gravada
+        const isAuthenticated = await isAuthenticatedByCookie(req);
+        const visitorPayload: InfluencerVisitorCookiePayload | undefined = isAuthenticated
+            ? undefined
+            : parseInfluencerVisitorPayload(readInfluencerVisitorCookie(req)) ?? { id: crypto.randomUUID(), influencers: {} };
 
-        return res.status(200).json({ data: result });
+        const { influencer, updatedVisitorPayload } = await influencerService.getPublicInfluencerBySlug(slug, domain, {
+            shouldCountAccess: !isAuthenticated,
+            visitorPayload,
+        });
+
+        if (updatedVisitorPayload) {
+            setInfluencerVisitorCookie(res, updatedVisitorPayload);
+        }
+
+        return res.status(200).json({ data: influencer });
     } catch (error) {
         next(error);
     }

@@ -37,7 +37,6 @@ exports.changeNextGroup = exports.getEfootballManagerAlecio = exports.redirect =
 const appError_1 = require("../../shared/errors/appError");
 const links_zod_1 = require("../../shared/zod/links.zod");
 const linksService = __importStar(require("./links.service"));
-const domain_1 = require("../../shared/utils/domain");
 const authenticate_1 = require("../../shared/middlewares/authenticate");
 const cookie_1 = require("../../shared/utils/cookie");
 const create = async (req, res, next) => {
@@ -140,23 +139,11 @@ exports.reorder = reorder;
 const redirect = async (req, res, next) => {
     try {
         const categoryId = req.params.categoryId;
-        const influencerSlug = req.query.influencer;
+        // O parâmetro `?influencer=` ainda é aceito por compatibilidade, mas é ignorado:
+        // o acesso do influenciador é contabilizado apenas na página pública (GET /influencers/public/:slug).
         // ─── Passo 1: Tentar resolver autenticação pelo cookie ────────────────
-        // Usa a mesma função do middleware `authenticate`, mas de forma silenciosa:
-        // ausência de cookie ou token inválido → trata como visitante, sem lançar erro.
-        let isAuthenticated = false;
-        const authToken = (0, cookie_1.readAuthCookie)(req);
-        if (authToken) {
-            try {
-                const requestDomain = (0, domain_1.extractDomain)(req);
-                const user = await (0, authenticate_1.resolveUserAuth)(authToken, requestDomain);
-                isAuthenticated = user !== null;
-            }
-            catch {
-                // Token inválido ou expirado → trata como visitante
-                isAuthenticated = false;
-            }
-        }
+        // Silencioso: ausência de cookie ou token inválido → trata como visitante, sem lançar erro.
+        const isAuthenticated = await (0, authenticate_1.isAuthenticatedByCookie)(req);
         // ─── Passo 2: Identificar visitante (se não autenticado) ─────────────
         // Se autenticado, não lemos nem gravamos o cookie de visitante.
         let visitorPayload;
@@ -170,7 +157,6 @@ const redirect = async (req, res, next) => {
         }
         // ─── Passo 3: Delegar ao service com as flags de controle ─────────────
         const result = await linksService.processClickAndRedirect(categoryId, {
-            influencerSlug,
             shouldCountClick: !isAuthenticated,
             visitorPayload,
         });

@@ -12,6 +12,7 @@ jest.mock("../../shared/database/redis", () => {
     return {
         redis: {
             get: jest.fn(),
+            incr: jest.fn(),
             pipeline: jest.fn(() => mPipeline)
         }
     };
@@ -246,14 +247,22 @@ describe("Influencer Module", () => {
         });
     });
     describe("Public Validation", () => {
-        it("11. deve retornar influenciador público quando domínio e slug combinam no mesmo tenant", async () => {
-            const mockApp = { id: "app1", domain: "kzngg.com" };
-            const mockInfluencer = { id: "inf1", name: "Fulano", slug: "fulano" };
-            // @ts-ignore
-            prisma_1.prisma.application = { findUnique: jest.fn().mockResolvedValue(mockApp) };
-            prisma_1.prisma.influencer.findFirst.mockResolvedValue(mockInfluencer);
-            const { getPublicInfluencerBySlug } = require("./influencer.service");
-            const result = await getPublicInfluencerBySlug("fulano", "kzngg.com");
+        const mockApp = { id: "app1", domain: "kzngg.com" };
+        const publicInfluencer = {
+            id: "inf1",
+            name: "Fulano",
+            slug: "fulano",
+            personalUrl: "https://kzngg.com/fulano",
+            urlImgProfile: null,
+            imgKey: null
+        };
+        const authenticatedOptions = { shouldCountAccess: false };
+        beforeEach(() => {
+            prisma_1.prisma.application.findUnique.mockResolvedValue(mockApp);
+            prisma_1.prisma.influencer.findFirst.mockResolvedValue({ ...publicInfluencer, enterpriseId: "ent1" });
+        });
+        it("11. deve retornar influenciador público (sem expor enterpriseId) quando domínio e slug combinam no mesmo tenant", async () => {
+            const { influencer } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", authenticatedOptions);
             expect(prisma_1.prisma.application.findUnique).toHaveBeenCalledWith({
                 where: { domain: "kzngg.com" }
             });
@@ -262,29 +271,99 @@ describe("Influencer Module", () => {
                     slug: "fulano",
                     enterprise: { applicationId: "app1" }
                 },
-                select: expect.any(Object)
+                select: expect.objectContaining({ id: true, enterpriseId: true })
             });
-            expect(result).toEqual(mockInfluencer);
+            expect(influencer).toEqual(publicInfluencer);
+            expect(influencer).not.toHaveProperty("enterpriseId");
+            expect(influencer).not.toHaveProperty("email");
+            expect(influencer).not.toHaveProperty("counterEntries");
         });
-        it("12. deve retornar 403 se o domínio for inexistente", async () => {
-            // @ts-ignore
-            prisma_1.prisma.application = { findUnique: jest.fn().mockResolvedValue(null) };
-            const { getPublicInfluencerBySlug } = require("./influencer.service");
-            await expect(getPublicInfluencerBySlug("fulano", "fake.com")).rejects.toMatchObject({
+        it("12. deve retornar 403 se o domínio for inexistente (sem contabilizar acesso)", async () => {
+            prisma_1.prisma.application.findUnique.mockResolvedValue(null);
+            await expect((0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "fake.com", { shouldCountAccess: true, visitorPayload: { id: "v1", influencers: {} } })).rejects.toMatchObject({
                 statusCode: 403,
                 message: "Aplicação não encontrada para este domínio."
             });
+            expect(redis_1.redis.incr).not.toHaveBeenCalled();
         });
-        it("13. deve retornar 404 se o slug não existir ou pertencer a outro domínio/tenant", async () => {
-            const mockApp = { id: "app1", domain: "kzngg.com" };
-            // @ts-ignore
-            prisma_1.prisma.application = { findUnique: jest.fn().mockResolvedValue(mockApp) };
+        it("13. deve retornar 404 se o slug não existir ou pertencer a outro domínio/tenant (sem contabilizar acesso)", async () => {
             prisma_1.prisma.influencer.findFirst.mockResolvedValue(null);
-            const { getPublicInfluencerBySlug } = require("./influencer.service");
-            await expect(getPublicInfluencerBySlug("wrong-slug", "kzngg.com")).rejects.toMatchObject({
+            await expect((0, influencer_service_1.getPublicInfluencerBySlug)("wrong-slug", "kzngg.com", { shouldCountAccess: true, visitorPayload: { id: "v1", influencers: {} } })).rejects.toMatchObject({
                 statusCode: 404,
                 message: "Influenciador não encontrado."
             });
+            expect(redis_1.redis.incr).not.toHaveBeenCalled();
+        });
+    });
+    describe("Public Access Tracking (acessos à página /[slug])", () => {
+        const NOW = 1_800_000_000_000;
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const INFLUENCER_KEY = "influencer_clicks:ent1:inf1";
+        const visitorOptions = (influencers) => ({
+            shouldCountAccess: true,
+            visitorPayload: { id: "visitor-1", influencers }
+        });
+        beforeEach(() => {
+            jest.spyOn(Date, "now").mockReturnValue(NOW);
+            prisma_1.prisma.application.findUnique.mockResolvedValue({ id: "app1", domain: "kzngg.com" });
+            prisma_1.prisma.influencer.findFirst.mockResolvedValue({ id: "inf1", name: "Fulano", slug: "fulano", enterpriseId: "ent1" });
+            redis_1.redis.incr.mockResolvedValue(1);
+        });
+        afterEach(() => {
+            jest.restoreAllMocks();
+        });
+        it("14. primeiro acesso deve incrementar o contador do influenciador e registrar o timestamp na cookie", async () => {
+            const { updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions({}));
+            expect(redis_1.redis.incr).toHaveBeenCalledTimes(1);
+            expect(redis_1.redis.incr).toHaveBeenCalledWith(INFLUENCER_KEY);
+            expect(updatedVisitorPayload).toEqual({ id: "visitor-1", influencers: { inf1: NOW } });
+        });
+        it("15. acesso repetido ao mesmo influenciador dentro de 30 dias NÃO deve incrementar nem regravar a cookie", async () => {
+            const { updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions({ inf1: NOW - DAY_MS }));
+            expect(redis_1.redis.incr).not.toHaveBeenCalled();
+            expect(updatedVisitorPayload).toBeUndefined();
+        });
+        it("16. acesso a influenciadores diferentes deve ser contabilizado de forma independente", async () => {
+            const { updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions({ inf2: NOW - DAY_MS }));
+            expect(redis_1.redis.incr).toHaveBeenCalledWith(INFLUENCER_KEY);
+            expect(updatedVisitorPayload).toEqual({ id: "visitor-1", influencers: { inf2: NOW - DAY_MS, inf1: NOW } });
+        });
+        it("17. usuário autenticado (shouldCountAccess = false) NÃO deve ser contabilizado nem receber cookie", async () => {
+            const { influencer, updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", { shouldCountAccess: false });
+            expect(influencer.id).toBe("inf1");
+            expect(redis_1.redis.incr).not.toHaveBeenCalled();
+            expect(updatedVisitorPayload).toBeUndefined();
+        });
+        it("18. acesso cuja deduplicação expirou (>= 30 dias) deve ser contabilizado novamente", async () => {
+            const { updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions({ inf1: NOW - 30 * DAY_MS }));
+            expect(redis_1.redis.incr).toHaveBeenCalledWith(INFLUENCER_KEY);
+            expect(updatedVisitorPayload).toEqual({ id: "visitor-1", influencers: { inf1: NOW } });
+        });
+        it("19. acesso repetido deve devolver a cookie encolhida quando houver entradas expiradas de outros influenciadores", async () => {
+            const { updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions({ inf1: NOW - DAY_MS, antigo: NOW - 31 * DAY_MS }));
+            expect(redis_1.redis.incr).not.toHaveBeenCalled();
+            expect(updatedVisitorPayload).toEqual({ id: "visitor-1", influencers: { inf1: NOW - DAY_MS } });
+        });
+        it("20. deve manter no máximo 20 influenciadores na cookie, descartando o acesso mais antigo", async () => {
+            const influencers = {};
+            for (let i = 0; i < 20; i++) {
+                influencers[`inf-${i}`] = NOW - (20 - i) * 1000; // inf-0 é o mais antigo
+            }
+            const { updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions(influencers));
+            expect(redis_1.redis.incr).toHaveBeenCalledWith(INFLUENCER_KEY);
+            expect(Object.keys(updatedVisitorPayload.influencers)).toHaveLength(20);
+            expect(updatedVisitorPayload.influencers).not.toHaveProperty("inf-0");
+            expect(updatedVisitorPayload.influencers).toHaveProperty("inf-19");
+            expect(updatedVisitorPayload.influencers.inf1).toBe(NOW);
+        });
+        it("21. falha no Redis NÃO deve derrubar a página nem marcar o acesso como contabilizado", async () => {
+            const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => { });
+            redis_1.redis.incr.mockRejectedValueOnce(new Error("Redis connection lost"));
+            const { influencer, updatedVisitorPayload } = await (0, influencer_service_1.getPublicInfluencerBySlug)("fulano", "kzngg.com", visitorOptions({}));
+            expect(influencer.id).toBe("inf1");
+            expect(consoleSpy).toHaveBeenCalled();
+            // Sem registrar o timestamp, a próxima visita tenta contabilizar novamente
+            expect(updatedVisitorPayload).toBeUndefined();
         });
     });
 });

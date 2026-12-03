@@ -2,6 +2,7 @@ import { prisma } from "../../shared/database/prisma";
 import { redis } from "../../shared/database/redis";
 import { AppError } from "../../shared/errors/appError";
 import { CreateInfluencerInput, UpdateInfluencerInput } from "../../shared/zod/influencer.zod";
+import { InfluencerVisitorCookiePayload } from "../../shared/utils/cookie";
 
 const handleUniqueConstraintError = (error: any) => {
     if (error.code === 'P2002' && error.meta?.target) {
@@ -190,7 +191,85 @@ export const deleteInfluencer = async (id: string, enterpriseId: string) => {
     });
 };
 
-export const getPublicInfluencerBySlug = async (slug: string, domain: string) => {
+/** Janela de deduplicação de acessos por influenciador (mesma janela de 30 dias dos grupos). */
+const INFLUENCER_ACCESS_DEDUP_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** Limite de influenciadores registrados na cookie (mesmo limite de 20 entradas dos grupos). */
+const MAX_TRACKED_INFLUENCERS = 20;
+
+const publicInfluencerSelect = {
+    id: true,
+    name: true,
+    slug: true,
+    personalUrl: true,
+    urlImgProfile: true,
+    imgKey: true
+};
+
+export interface PublicInfluencerAccessOptions {
+    /** `false` para usuários autenticados: o acesso nunca é contabilizado. */
+    shouldCountAccess: boolean;
+    visitorPayload?: InfluencerVisitorCookiePayload;
+}
+
+/**
+ * Remove acessos expirados (>= 30 dias) ou inválidos, liberando nova contabilização.
+ */
+const keepActiveAccesses = (influencers: Record<string, number>, now: number): Record<string, number> => {
+    return Object.fromEntries(
+        Object.entries(influencers).filter(([, timestamp]) =>
+            timestamp >= 0 && timestamp <= now && now - timestamp < INFLUENCER_ACCESS_DEDUP_WINDOW_MS
+        )
+    );
+};
+
+/**
+ * Mantém no máximo MAX_TRACKED_INFLUENCERS - 1 entradas (as mais recentes), abrindo espaço para o novo acesso.
+ */
+const keepMostRecentAccesses = (influencers: Record<string, number>): Record<string, number> => {
+    const entries = Object.entries(influencers);
+    if (entries.length < MAX_TRACKED_INFLUENCERS) return influencers;
+
+    entries.sort((a, b) => a[1] - b[1]);
+    return Object.fromEntries(entries.slice(entries.length - MAX_TRACKED_INFLUENCERS + 1));
+};
+
+/**
+ * Contabiliza o acesso do visitante à página pública do influenciador, deduplicando por
+ * navegador (cookie exclusiva) e por influenciador durante a janela de 30 dias.
+ *
+ * Retorna o payload a ser persistido na cookie, ou `undefined` quando nada mudou.
+ * Se o incremento no Redis falhar, o acesso não é marcado na cookie, permitindo nova tentativa.
+ */
+const registerInfluencerAccess = async (
+    enterpriseId: string,
+    influencerId: string,
+    { shouldCountAccess, visitorPayload }: PublicInfluencerAccessOptions
+): Promise<InfluencerVisitorCookiePayload | undefined> => {
+    if (!shouldCountAccess || !visitorPayload) return undefined;
+
+    const now = Date.now();
+    const activeAccesses = keepActiveAccesses(visitorPayload.influencers, now);
+    const removedExpired = Object.keys(activeAccesses).length !== Object.keys(visitorPayload.influencers).length;
+    const cleanedPayload = removedExpired ? { id: visitorPayload.id, influencers: activeAccesses } : undefined;
+
+    if (activeAccesses[influencerId] !== undefined) {
+        return cleanedPayload;
+    }
+
+    try {
+        await redis.incr(`influencer_clicks:${enterpriseId}:${influencerId}`);
+    } catch (error) {
+        console.error(`Erro ao contabilizar acesso do influenciador ${influencerId}:`, error);
+        return cleanedPayload;
+    }
+
+    return {
+        id: visitorPayload.id,
+        influencers: { ...keepMostRecentAccesses(activeAccesses), [influencerId]: now }
+    };
+};
+
+export const getPublicInfluencerBySlug = async (slug: string, domain: string, accessOptions: PublicInfluencerAccessOptions) => {
     if (!slug || typeof slug !== "string" || slug.trim() === "") {
         throw new AppError("Slug inválido ou não informado.", 400);
     }
@@ -203,26 +282,23 @@ export const getPublicInfluencerBySlug = async (slug: string, domain: string) =>
         throw new AppError("Aplicação não encontrada para este domínio.", 403);
     }
 
-    const influencer = await prisma.influencer.findFirst({
+    const record = await prisma.influencer.findFirst({
         where: {
             slug,
             enterprise: {
                 applicationId: app.id
             }
         },
-        select: {
-            id: true,
-            name: true,
-            slug: true,
-            personalUrl: true,
-            urlImgProfile: true,
-            imgKey: true
-        }
+        select: { ...publicInfluencerSelect, enterpriseId: true }
     });
 
-    if (!influencer) {
+    if (!record) {
         throw new AppError("Influenciador não encontrado.", 404);
     }
 
-    return influencer;
+    // enterpriseId é usado apenas para compor a chave Redis e nunca é exposto na resposta pública
+    const { enterpriseId, ...influencer } = record;
+    const updatedVisitorPayload = await registerInfluencerAccess(enterpriseId, influencer.id, accessOptions);
+
+    return { influencer, updatedVisitorPayload };
 };
