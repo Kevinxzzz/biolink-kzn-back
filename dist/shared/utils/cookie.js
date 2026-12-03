@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.VISITOR_COOKIE_NAME = exports.AUTH_COOKIE_NAME = void 0;
+exports.INFLUENCER_VISITOR_COOKIE_NAME = exports.VISITOR_COOKIE_NAME = exports.AUTH_COOKIE_NAME = void 0;
 exports.readCookie = readCookie;
 exports.readAuthCookie = readAuthCookie;
 exports.readVisitorCookie = readVisitorCookie;
@@ -8,12 +8,17 @@ exports.setAuthCookie = setAuthCookie;
 exports.parseVisitorPayload = parseVisitorPayload;
 exports.serializeVisitorPayload = serializeVisitorPayload;
 exports.setVisitorCookie = setVisitorCookie;
+exports.readInfluencerVisitorCookie = readInfluencerVisitorCookie;
+exports.parseInfluencerVisitorPayload = parseInfluencerVisitorPayload;
+exports.setInfluencerVisitorCookie = setInfluencerVisitorCookie;
 exports.clearAuthCookie = clearAuthCookie;
 const env_1 = require("../config/env");
 const AUTH_COOKIE_NAME = "kzn_auth_token";
 exports.AUTH_COOKIE_NAME = AUTH_COOKIE_NAME;
 const VISITOR_COOKIE_NAME = "kzn_visitor_id";
 exports.VISITOR_COOKIE_NAME = VISITOR_COOKIE_NAME;
+const INFLUENCER_VISITOR_COOKIE_NAME = "kzn_influencer_visitor_id";
+exports.INFLUENCER_VISITOR_COOKIE_NAME = INFLUENCER_VISITOR_COOKIE_NAME;
 /**
  * Faz o parse manual da string do header Cookie, retornando um mapa de nome → valor.
  * Não utiliza nenhuma dependência externa.
@@ -126,6 +131,57 @@ function setVisitorCookie(res, payload) {
         sameSite: isSecure ? "none" : "lax",
         path: "/",
         maxAge: 365 * 24 * 60 * 60 * 1000, // 1 ano em ms
+    });
+}
+function isPlainObject(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+/**
+ * Lê a cookie exclusiva de deduplicação de acessos aos influenciadores.
+ */
+function readInfluencerVisitorCookie(req) {
+    return readCookie(req, INFLUENCER_VISITOR_COOKIE_NAME);
+}
+/**
+ * Valida e sanitiza a cookie de deduplicação dos influenciadores.
+ * Retorna null para Base64/JSON inválido ou formato inesperado; descarta timestamps
+ * não numéricos, negativos ou no futuro (mesmas regras da cookie dos grupos).
+ */
+function parseInfluencerVisitorPayload(rawCookie) {
+    if (!rawCookie)
+        return null;
+    let parsed;
+    try {
+        parsed = JSON.parse(Buffer.from(rawCookie, "base64").toString("utf8"));
+    }
+    catch {
+        return null;
+    }
+    if (!isPlainObject(parsed) || typeof parsed.id !== "string" || !isPlainObject(parsed.influencers)) {
+        return null;
+    }
+    const now = Date.now();
+    const influencers = {};
+    for (const [influencerId, timestamp] of Object.entries(parsed.influencers)) {
+        if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp >= 0 && timestamp <= now) {
+            influencers[influencerId] = timestamp;
+        }
+    }
+    return { id: parsed.id, influencers };
+}
+/**
+ * Define a cookie exclusiva de deduplicação dos influenciadores na resposta.
+ * Usa os mesmos atributos e a mesma expiração (1 ano) da cookie de visitante dos grupos.
+ */
+function setInfluencerVisitorCookie(res, payload) {
+    const isSecure = isSecureEnvironment();
+    const serialized = Buffer.from(JSON.stringify(payload)).toString("base64");
+    res.cookie(INFLUENCER_VISITOR_COOKIE_NAME, serialized, {
+        httpOnly: true,
+        secure: isSecure,
+        sameSite: isSecure ? "none" : "lax",
+        path: "/",
+        maxAge: 365 * 24 * 60 * 60 * 1000, // 1 ano em ms (mesma expiração de kzn_visitor_id)
     });
 }
 /**

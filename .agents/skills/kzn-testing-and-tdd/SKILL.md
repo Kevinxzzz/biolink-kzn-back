@@ -23,7 +23,7 @@ O Jest executa os arquivos **compilados em `dist/`**, não os `.ts` em `src/`.
 ## 2. Os Dois Tipos de Teste no Backend
 
 ### A. Testes Unitários com Mocks (`src/modules/*/*.spec.ts`, `src/shared/**/*.spec.ts`)
-- Módulos com mocks de Prisma/Redis/libs: `auth.spec.ts`, `category.spec.ts`, `links.spec.ts`, `schedules.spec.ts`, `influencer.spec.ts`, `tokenInvite.spec.ts`, `cronIncrement.spec.ts`, `cronTemporalRotation.spec.ts`, `middlewares.spec.ts`, `domain.spec.ts`.
+- Módulos com mocks de Prisma/Redis/libs: `auth.spec.ts`, `category.spec.ts`, `links.spec.ts`, `schedules.spec.ts`, `influencer.spec.ts`, `tokenInvite.spec.ts`, `cronIncrement.spec.ts`, `cronTemporalRotation.spec.ts`, `middlewares.spec.ts`, `domain.spec.ts`, `cookie.spec.ts`.
 - Padrão: `jest.mock("../../shared/database/prisma", ...)` e `jest.mock("../../shared/database/redis", ...)`, limpando mocks no `beforeEach` com `jest.clearAllMocks()`.
 
 ### B. Testes de Integração Reais (PostgreSQL + Redis)

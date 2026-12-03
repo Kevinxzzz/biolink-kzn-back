@@ -15,7 +15,7 @@ O KZN é uma plataforma multi-tenant de gestão de bio-links, rotacionamento int
 | Camada | Repositório | Stack Principal |
 |---|---|---|
 | **Backend** | `biolink-back` | Express 5, TypeScript (`strict`), PostgreSQL 17, Prisma 7 (`@prisma/adapter-pg`), Redis 7 (`ioredis`), Zod 4, `node-cron`, Jest + Supertest |
-| **Frontend** | `C:\Users\Kevin Maravilha\Documents\work\biolink-kzn-front` | Next.js 16.3 (App Router), React 19.2 + React Compiler, TanStack React Query 5, Axios, Recharts 3, `@dnd-kit`, SCSS Modules + CSS Variables |
+| **Frontend** | `C:\Users\Kevin Maravilha\Documents\work\biolink-kzn\biolink-kzn-front` | Next.js 16.3 (App Router), React 19.2 + React Compiler, TanStack React Query 5, Axios, Recharts 3, `@dnd-kit`, SCSS Modules + CSS Variables |
 | **Infra local** | `biolink-back/docker-compose.yml` | Containers `postgres:17` (`127.0.0.1:5432`) e `redis:7-alpine` (`127.0.0.1:6379`) |
 
 Aplicações/tenants configuráveis por domínio em `src/shared/config/env.ts`: `KZN_URL`, `ALECIO_URL`, `IMPERIO_URL` (e opcionais `*_STAGE`).
@@ -27,13 +27,14 @@ Aplicações/tenants configuráveis por domínio em `src/shared/config/env.ts`: 
 - **`Application`**: Aplicação/domínio público (ex.: `kzngg.com`, `localhost`), vinculada 1:1 a uma `Enterprise`.
 - **`Enterprise`**: Empresa (tenant) dona de usuários, categorias, links, influenciadores e métricas.
 - **`User` / `Role`**: Usuário administrativo da empresa com papel `OWNER` (criado no cadastro da empresa) ou `ADMIN` (criado via `EnterpriseTokenInvite`).
-- **`Influencer`**: Criador com `slug` único por empresa (`/[slug]`) usado para atribuir cliques de entrada (`?influencer=<slug>`).
+- **`Influencer`**: Criador com `slug` único por empresa (`/[slug]`); seus acessos são contabilizados na visita à página pública (`GET /influencers/public/:slug`), independentemente dos cliques nos grupos.
 - **`EnterpriseCategory`**: Segmento/categoria pública que agrupa links e possui exatamente 1 `CategoryRotation`.
 - **`EnterpriseUrl`**: Link cadastrado em uma categoria; apenas 1 link por categoria fica `active: true` para receber redirecionamentos. `inRotationPool` define se participa da rotação automática/ativação manual.
 - **`ToggleType`**: Modo de rotação da categoria: `MANUAL`, `LIMITCLICKS`, `TIMER`, `SCHEDULE`.
 - **`UrlSchedule`**: Agendamento pontual (`dateTime`) para ativar um `EnterpriseUrl` específico.
 - **`referenceDate` (BRT)**: Data normalizada em `00:00:00.000Z` correspondente ao dia atual em `America/Sao_Paulo` (`src/shared/utils/dateUtils.ts`), usada nas tabelas `*CountDailyClicks`.
-- **`visitorPayload`**: JSON serializado em Base64 no cookie `kzn_visitor_id` (`{ id, categories: Record<categoryId, timestampMs> }`) para deduplicação de 30 dias.
+- **`visitorPayload`**: JSON serializado em Base64 no cookie `kzn_visitor_id` (`{ id, categories: Record<categoryId, timestampMs> }`) para deduplicação de 30 dias dos cliques nos grupos.
+- **`InfluencerVisitorCookiePayload`**: JSON serializado em Base64 no cookie exclusivo `kzn_influencer_visitor_id` (`{ id, influencers: Record<influencerId, timestampMs> }`) para deduplicação de 30 dias dos acessos aos influenciadores.
 
 ---
 
@@ -49,7 +50,7 @@ Aplicações/tenants configuráveis por domínio em `src/shared/config/env.ts`: 
 | **Rotação / Limite de Cliques / Timer / Schedules** | `kzn-business-rules`, `kzn-redis-and-jobs`, `kzn-database-and-prisma`, `kzn-testing-and-tdd` | `link-rotation-and-schedules.md`, `links-and-categories.md` |
 | **CRUD Links ou Categorias** | `kzn-business-rules`, `kzn-backend-architecture`, `kzn-frontend-architecture`, `kzn-api-contracts` | `links-and-categories.md` |
 | **Auth / Empresas / Roles / Convites** | `kzn-business-rules`, `kzn-security-and-permissions`, `kzn-api-contracts`, `kzn-testing-and-tdd` | `multi-tenancy-and-auth.md` |
-| **Influenciadores / Página `/[slug]`** | `kzn-business-rules`, `kzn-backend-architecture`, `kzn-frontend-architecture`, `kzn-api-contracts` | `influencers.md` (+ `click-tracking-and-dedup.md` se envolver redirect) |
+| **Influenciadores / Página `/[slug]`** | `kzn-business-rules`, `kzn-backend-architecture`, `kzn-frontend-architecture`, `kzn-api-contracts` (+ `kzn-redis-and-jobs`, `kzn-testing-and-tdd` se envolver contabilização de acessos) | `influencers.md` (+ `click-tracking-and-dedup.md` se envolver redirect) |
 | **Schema Prisma / Migrations / Queries** | `kzn-database-and-prisma` + skills em `../prisma/` | — |
 | **Páginas, Hooks, Modais ou Estilos (Front)** | `kzn-frontend-architecture`, `kzn-api-contracts`, `kzn-coding-standards` | Apenas a do domínio da tela |
 

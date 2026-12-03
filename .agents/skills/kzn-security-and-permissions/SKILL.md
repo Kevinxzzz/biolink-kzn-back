@@ -23,10 +23,10 @@ description: >-
 | `GET /links/redirect/:categoryId` | Sim | Sim (não conta clique) | Cookie `kzn_auth_token` silencioso; `kzn_visitor_id` |
 | `CRUD /links`, `reorder`, `activate`, `/efootball/alecio`, `/change-next-group` | Não | `OWNER`, `ADMIN` | `hasRole(OWNER, ADMIN)` + `enterpriseId` |
 | `CRUD /schedules` | Não | `OWNER`, `ADMIN` | `hasRole(OWNER, ADMIN)` + `enterpriseId` |
-| `GET /influencers/public/:slug` | Sim | — | Escopado pelo `applicationId` do domínio |
+| `GET /influencers/public/:slug` | Sim | Sim (não conta acesso) | Escopado pelo `applicationId` do domínio; cookie `kzn_auth_token` silencioso; `kzn_influencer_visitor_id` |
 | `POST/GET /influencers`, `GET /influencers/:id` | Não | `OWNER`, `ADMIN` | `hasRole(OWNER, ADMIN)` + `enterpriseId` |
 | `PATCH/DELETE /influencers/:id` | Não | `OWNER` apenas | `hasRole(OWNER)` + `enterpriseId` |
-| `GET /dashboard` | Não | `authenticate` (`req.user`) | `[PRECISA DE VALIDAÇÃO]` Sem `hasRole(OWNER, ADMIN)` explícito no router |
+| `GET /dashboard` | Não | `OWNER`, `ADMIN` | `authenticate` antes de `hasRole(OWNER, ADMIN)` no `dashboard.router.ts` (ordem obrigatória; `INFLUENCER` recebe 403) |
 
 ---
 
@@ -44,11 +44,12 @@ description: >-
 ## 3. Controles de Rede, Token e Cookies
 
 - **JWT (`authenticate.ts` / `auth.service.ts`)**: algoritmo travado em `HS256` (`algorithms: ["HS256"]`), expiração `7d`, assinado com `env.JWT_SECRET` (mínimo 10 caracteres).
+- **Autenticação silenciosa em fluxos públicos de métricas**: `isAuthenticatedByCookie(req)` (`authenticate.ts`) lê `kzn_auth_token` e retorna `true`/`false` sem lançar erro; usado em `/links/redirect/:categoryId` e `/influencers/public/:slug` para nunca contabilizar usuários autenticados.
 - **Senhas**: `bcrypt.hash(..., 10)`. Nunca selecionar ou retornar `password` em endpoints.
 - **CORS (`src/shared/security/cors.ts`)**: allowlist `[env.KZN_URL, env.IMPERIO_URL, env.ALECIO_URL]` com `credentials: true` e headers `["Content-Type", "Authorization"]`.
 - **Helmet (`src/app.ts`)**: ativo com `contentSecurityPolicy: false`; `x-powered-by` desabilitado; `trust proxy` ativado quando `env.TRUST_PROXY` é truthy.
 - **Rate Limiting (`src/shared/config/rateLimit.ts`)**: `authLimiter` limita a 10 requisições/minuto por IP em `/auth/login`, `/auth/register/enterprise` e `/token-invites/invite/:token/register` (HTTP `429`).
-- **Cookies (`src/shared/utils/cookie.ts`)**: `kzn_auth_token` (`7d`) e `kzn_visitor_id` (`1 ano`) são `httpOnly: true`, `path: "/"`, `sameSite: "none" + secure: true` em `production` e `sameSite: "lax" + secure: false` fora de produção.
+- **Cookies (`src/shared/utils/cookie.ts`)**: `kzn_auth_token` (`7d`), `kzn_visitor_id` (`1 ano`, deduplicação dos grupos) e `kzn_influencer_visitor_id` (`1 ano`, deduplicação dos influenciadores, independente) são `httpOnly: true`, `path: "/"`, `sameSite: "none" + secure: true` em `production` e `sameSite: "lax" + secure: false` fora de produção.
 
 ---
 

@@ -8,7 +8,7 @@ description: >-
 
 # KZN — Arquitetura do Frontend (`biolink-kzn-front`)
 
-Localização: `C:\Users\Kevin Maravilha\Documents\work\biolink-kzn-front`  
+Localização: `C:\Users\Kevin Maravilha\Documents\work\biolink-kzn\biolink-kzn-front`  
 Nota: Next.js 16 mantém `AGENTS.md` na raiz apontando para `node_modules/next/dist/docs/` — consulte os guias locais ao usar APIs específicas do Next 16 e **não remova** o bloco gerenciado pelo `next dev`.
 
 ---
@@ -54,7 +54,7 @@ Redirects configurados em `next.config.ts`: `/categorias` e `/dashboard/categori
 ## 2. Fluxo HTTP, Sessão e Autenticação
 
 - **`httpClient` (`src/service/httpClient.ts`)**:
-  - `baseURL: process.env.NEXT_PUBLIC_API_URL`, `timeout: 15000`, `withCredentials: true` (essencial para cookies `kzn_auth_token` e `kzn_visitor_id` cross-origin).
+  - `baseURL: process.env.NEXT_PUBLIC_API_URL`, `timeout: 15000`, `withCredentials: true` (essencial para cookies `kzn_auth_token`, `kzn_visitor_id` e `kzn_influencer_visitor_id` cross-origin).
   - Request interceptor injeta `Authorization: Bearer <token>` lido de `tokenStorage.getAccessToken()` (`localStorage` chave `biolink_access_token`).
   - Response interceptor converte erros Axios em `ApiError(message, statusCode, details, redirect)`. Em `401`, dispara `dispatchAuthExpired()` com debounce `isRedirecting` (2s).
 - **`useAuth` (`src/hooks/auth/useAuth.ts`)**:

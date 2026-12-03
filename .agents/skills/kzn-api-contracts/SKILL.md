@@ -54,7 +54,7 @@ description: >-
 ### `/links` (`src/modules/links/links.router.ts` ↔ `linkService.ts`)
 | Método & Rota | Auth | Payload / Query | Resposta HTTP |
 |---|---|---|---|
-| `GET /links/redirect/:categoryId` | Pública (lê cookies `kzn_auth_token` e `kzn_visitor_id`) | `?influencer=<slug>` | `302` redirect para `url` (+ `Set-Cookie: kzn_visitor_id`) |
+| `GET /links/redirect/:categoryId` | Pública (lê cookies `kzn_auth_token` e `kzn_visitor_id`) | `?influencer=<slug>` (aceito e **ignorado**) | `302` redirect para `url` (+ `Set-Cookie: kzn_visitor_id`) |
 | `POST /links` | `OWNER`/`ADMIN` | `{ title, url, categoryId }` | `201 { data: Link }` |
 | `GET /links` | `OWNER`/`ADMIN` | `?categoryId=<uuid>` | `200 { data: Link[] }` (`countClicks` já inclui Redis pendente se `active: true`) |
 | `GET /links/:id` | `OWNER`/`ADMIN` | — | `200 { data: Link }` |
@@ -77,7 +77,7 @@ description: >-
 ### `/influencers` (`src/modules/influencer/influencer.router.ts` ↔ `influencerService.ts`)
 | Método & Rota | Auth | Payload | Resposta HTTP |
 |---|---|---|---|
-| `GET /influencers/public/:slug` | Pública (domínio) | — | `200 { data: { id, name, slug, personalUrl, urlImgProfile, imgKey } }` |
+| `GET /influencers/public/:slug` | Pública (domínio; lê cookies `kzn_auth_token` e `kzn_influencer_visitor_id`) | — | `200 { data: { id, name, slug, personalUrl, urlImgProfile, imgKey } }` (+ `Set-Cookie: kzn_influencer_visitor_id` quando o acesso é contabilizado). Contabiliza o acesso ao influenciador. |
 | `POST /influencers` | `OWNER`/`ADMIN` | `{ name, slug, email?, urlImgProfile?, imgKey? }` | `201 { data: Influencer }` |
 | `GET /influencers` | `OWNER`/`ADMIN` | — | `200 { data: Influencer[] }` (`counterEntries` inclui Redis pendente) |
 | `GET /influencers/:id` | `OWNER`/`ADMIN` | — | `200 { data: Influencer }` |

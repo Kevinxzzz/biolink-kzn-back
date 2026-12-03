@@ -5,11 +5,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.authenticate = void 0;
 exports.resolveUserAuth = resolveUserAuth;
+exports.isAuthenticatedByCookie = isAuthenticatedByCookie;
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const env_1 = require("../config/env");
 const prisma_1 = require("../database/prisma");
 const appError_1 = require("../errors/appError");
 const domain_1 = require("../utils/domain");
+const cookie_1 = require("../utils/cookie");
 /**
  * Tenta resolver e validar as credenciais de um token JWT presente na requisição.
  *
@@ -94,6 +96,26 @@ async function resolveUserAuth(token, requestDomain) {
         applicationId: influencer.enterprise.applicationId,
         accountType: "INFLUENCER"
     };
+}
+/**
+ * Verifica, de forma silenciosa, se a requisição pertence a um usuário autenticado pelo
+ * cookie `kzn_auth_token` (navegações diretas e chamadas públicas com `withCredentials`).
+ *
+ * Usado pelos fluxos públicos de métricas, que nunca contabilizam usuários autenticados.
+ * Cookie ausente, token inválido/expirado ou tenant divergente → `false` (tratado como visitante),
+ * sem nunca lançar erro.
+ */
+async function isAuthenticatedByCookie(req) {
+    const authToken = (0, cookie_1.readAuthCookie)(req);
+    if (!authToken)
+        return false;
+    try {
+        const user = await resolveUserAuth(authToken, (0, domain_1.extractDomain)(req));
+        return user !== null;
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * Middleware de autenticação para rotas protegidas.

@@ -15,7 +15,7 @@ Conexão `ioredis` em `src/shared/database/redis.ts` via `env.REDIS_URL` (Docker
 | Padrão de Chave | Significado | Quem Incrementa | Quem Lê | Quem Decrementa / Consolida |
 |---|---|---|---|---|
 | `clicks:${enterpriseId}:${categoryId}` | Cliques pendentes do link ativo atual da categoria | `links.service.ts` (`processClickAndRedirect`) | `links.service.ts` (`getLinks`, `getEfootballManagerData`, rotações), `dashboard.service.ts` (`SCAN` + `MGET`), `cronIncrement.service.ts`, `cronTemporalRotation.service.ts` | `DECR_LUA_SCRIPT` em `activateLink`, `LIMITCLICKS`, `consolidateClicks`, `processTimerRotations`, `processScheduleRotations` |
-| `influencer_clicks:${enterpriseId}:${influencerId}` | Cliques pendentes atribuídos ao influenciador | `links.service.ts` (`processClickAndRedirect`) | `influencer.service.ts` (`pipeline.get` / `get`), `dashboard.service.ts`, `cronIncrement.service.ts` | `DECR_LUA_SCRIPT` em `consolidateInfluencerClicks` (ou `redis.decr` no rollback de erro no redirect; `redis.del` se influenciador for órfão) |
+| `influencer_clicks:${enterpriseId}:${influencerId}` | Acessos pendentes à página pública do influenciador (independente dos cliques dos grupos) | `influencer.service.ts` (`getPublicInfluencerBySlug`, via `GET /influencers/public/:slug`) | `influencer.service.ts` (`pipeline.get` / `get`), `dashboard.service.ts`, `cronIncrement.service.ts` | `DECR_LUA_SCRIPT` em `consolidateInfluencerClicks` (`redis.del` se influenciador for órfão) |
 
 ---
 

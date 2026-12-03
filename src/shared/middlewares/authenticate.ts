@@ -5,6 +5,7 @@ import { prisma } from "../database/prisma";
 import { AppError } from "../errors/appError";
 import type { TokenPayload, AuthenticatedUser } from "../types/token";
 import { extractDomain } from "../utils/domain";
+import { readAuthCookie } from "../utils/cookie";
 
 /**
  * Tenta resolver e validar as credenciais de um token JWT presente na requisição.
@@ -100,6 +101,26 @@ export async function resolveUserAuth(token: string, requestDomain: string | nul
         applicationId: influencer.enterprise.applicationId,
         accountType: "INFLUENCER"
     };
+}
+
+/**
+ * Verifica, de forma silenciosa, se a requisição pertence a um usuário autenticado pelo
+ * cookie `kzn_auth_token` (navegações diretas e chamadas públicas com `withCredentials`).
+ *
+ * Usado pelos fluxos públicos de métricas, que nunca contabilizam usuários autenticados.
+ * Cookie ausente, token inválido/expirado ou tenant divergente → `false` (tratado como visitante),
+ * sem nunca lançar erro.
+ */
+export async function isAuthenticatedByCookie(req: Request): Promise<boolean> {
+    const authToken = readAuthCookie(req);
+    if (!authToken) return false;
+
+    try {
+        const user = await resolveUserAuth(authToken, extractDomain(req));
+        return user !== null;
+    } catch {
+        return false;
+    }
 }
 
 /**
