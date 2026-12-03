@@ -436,6 +436,48 @@ describe("Middlewares Layer Test Suite", () => {
             });
         });
     });
+    describe("isAuthenticatedByCookie (fluxos públicos de métricas)", () => {
+        it("deve retornar false sem consultar o banco quando o cookie kzn_auth_token está ausente", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_visitor_id=abc" };
+            await expect((0, authenticate_1.isAuthenticatedByCookie)(mockReq)).resolves.toBe(false);
+            expect(jsonwebtoken_1.default.verify).not.toHaveBeenCalled();
+            expect(prisma_1.prisma.application.findUnique).not.toHaveBeenCalled();
+        });
+        it("deve retornar false (silencioso) quando o token do cookie é inválido ou expirado", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_auth_token=invalido" };
+            jsonwebtoken_1.default.verify.mockImplementation(() => {
+                throw new Error("JWT error");
+            });
+            await expect((0, authenticate_1.isAuthenticatedByCookie)(mockReq)).resolves.toBe(false);
+        });
+        it("deve retornar false (silencioso) quando o token pertence a outra aplicação", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_auth_token=valido" };
+            jsonwebtoken_1.default.verify.mockReturnValue({
+                sub: "user-id-1",
+                accountType: "USER",
+                applicationId: "outra-app"
+            });
+            await expect((0, authenticate_1.isAuthenticatedByCookie)(mockReq)).resolves.toBe(false);
+        });
+        it("deve retornar true quando o cookie kzn_auth_token contém um usuário válido do tenant", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_auth_token=valido" };
+            jsonwebtoken_1.default.verify.mockReturnValue({
+                sub: "user-id-1",
+                accountType: "USER",
+                role: client_1.UserRole.OWNER,
+                applicationId: "app-id-1"
+            });
+            prisma_1.prisma.user.findUnique.mockResolvedValue({
+                id: "user-id-1",
+                email: "owner@test.com",
+                enterpriseId: "enterprise-id-1",
+                enterprise: { applicationId: "app-id-1" },
+                role: { role: client_1.UserRole.OWNER }
+            });
+            await expect((0, authenticate_1.isAuthenticatedByCookie)(mockReq)).resolves.toBe(true);
+            expect(jsonwebtoken_1.default.verify).toHaveBeenCalledWith("valido", expect.any(String), { algorithms: ["HS256"] });
+        });
+    });
     describe("hasRole Middleware", () => {
         it("should throw 401 when req.user is undefined", () => {
             const middleware = (0, hasRole_1.hasRole)(client_1.UserRole.OWNER, client_1.UserRole.ADMIN);

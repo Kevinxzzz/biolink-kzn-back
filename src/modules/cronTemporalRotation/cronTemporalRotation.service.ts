@@ -26,6 +26,8 @@ const processTimerRotations = async () => {
         where: { toggleType: "TIMER" }
     });
 
+    
+
     for (const config of categoriesTimer) {
         if (!config.timerInMinutes || !config.timerStartedAt) continue;
 
@@ -117,7 +119,17 @@ const processTimerRotations = async () => {
 
 const processScheduleRotations = async () => {
     const schedules = await prisma.urlSchedule.findMany({
-        where: { active: true, dateTime: { lte: new Date() } },
+        where: {
+            active: true,
+            dateTime: { lte: new Date() },
+            enterpriseUrl: {
+                enterpriseCategory: {
+                    categoryRotation: {
+                        toggleType: "SCHEDULE"
+                    }
+                }
+            }
+        },
         include: { enterpriseUrl: true },
         orderBy: { dateTime: 'asc' }
     });
@@ -140,6 +152,13 @@ const processScheduleRotations = async () => {
             await prisma.$transaction(async (tx) => {
                 // Lock da Categoria
                 await tx.$executeRaw`SELECT id FROM "enterprise_category" WHERE "id" = ${categoryId}::uuid FOR UPDATE`;
+
+                // Double-check do tipo de rotação para concorrência
+                const currentConfig = await tx.categoryRotation.findUnique({
+                    where: { categoryId }
+                });
+
+                if (!currentConfig || currentConfig.toggleType !== "SCHEDULE") return;
 
                 for (const schedule of categorySchedules) {
                     // Double-check do schedule atual

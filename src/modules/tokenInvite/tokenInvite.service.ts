@@ -146,7 +146,7 @@ export const registerViaToken = async (token: string, requestDomain: string, dat
         throw new AppError("Este convite expirou.", 403);
     }
 
-    const hashedPassword = await createUserValidationAndHash(data.email, data.password);
+    const hashedPassword = await createUserValidationAndHash(data.email, data.password, enterpriseId);
 
     const result = await prisma.$transaction(async (tx) => {
         // Trava a linha do token concorrentemente

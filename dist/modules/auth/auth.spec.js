@@ -228,11 +228,14 @@ describe("Auth Module - Register Enterprise", () => {
                 message: "Telefone da empresa já cadastrado."
             });
         });
-        it("should throw 409 if user email already exists", async () => {
+        it("should allow the same user email when registering a new enterprise (multi-tenant isolation)", async () => {
             prisma_1.prisma.enterprise.findFirst
                 .mockResolvedValueOnce(null) // existingCompanyEmail
                 .mockResolvedValueOnce(null); // existingCompanyPhone
-            prisma_1.prisma.user.findFirst.mockResolvedValueOnce({ id: "usr-exist" }); // existingUserEmail
+            bcryptjs_1.default.hash.mockResolvedValue("hashed_pwd");
+            mockTx.role.findFirst.mockResolvedValue({ id: "role-123", role: "OWNER" });
+            mockTx.enterprise.create.mockResolvedValue({ id: "ent-new" });
+            mockTx.user.create.mockResolvedValue({ id: "user-new" });
             const input = {
                 company: mockReq.body.company,
                 user: {
@@ -241,9 +244,11 @@ describe("Auth Module - Register Enterprise", () => {
                     password: "password123"
                 }
             };
-            await expect((0, auth_service_1.registerEnterprise)(input, "localhost:3000")).rejects.toMatchObject({
-                statusCode: 409,
-                message: "O e-mail informado para o usuário já está cadastrado."
+            const result = await (0, auth_service_1.registerEnterprise)(input, "localhost:3000");
+            expect(prisma_1.prisma.user.findFirst).not.toHaveBeenCalled();
+            expect(result).toEqual({
+                message: "Empresa criada com sucesso",
+                data: { enterpriseId: "ent-new", userId: "user-new" }
             });
         });
         it("should rollback transaction if user creation fails", async () => {
@@ -621,5 +626,31 @@ describe("Auth Module - /auth/me", () => {
                 message: "Influenciador não encontrado."
             });
         });
+    });
+});
+describe("Auth Module - createUserValidationAndHash", () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+    it("should scope email validation by enterpriseId and return hashed password when email is available in that tenant", async () => {
+        prisma_1.prisma.user.findFirst.mockResolvedValue(null);
+        bcryptjs_1.default.hash.mockResolvedValue("hashed_pwd");
+        const result = await (0, auth_service_1.createUserValidationAndHash)("user@test.com", "password123", "ent-1");
+        expect(prisma_1.prisma.user.findFirst).toHaveBeenCalledWith({
+            where: { email: "user@test.com", enterpriseId: "ent-1" }
+        });
+        expect(bcryptjs_1.default.hash).toHaveBeenCalledWith("password123", 10);
+        expect(result).toBe("hashed_pwd");
+    });
+    it("should throw 409 when user email already exists in the same enterpriseId", async () => {
+        prisma_1.prisma.user.findFirst.mockResolvedValue({ id: "usr-exist" });
+        await expect((0, auth_service_1.createUserValidationAndHash)("user@test.com", "password123", "ent-1")).rejects.toMatchObject({
+            statusCode: 409,
+            message: "O e-mail informado para o usuário já está cadastrado."
+        });
+        expect(prisma_1.prisma.user.findFirst).toHaveBeenCalledWith({
+            where: { email: "user@test.com", enterpriseId: "ent-1" }
+        });
+        expect(bcryptjs_1.default.hash).not.toHaveBeenCalled();
     });
 });

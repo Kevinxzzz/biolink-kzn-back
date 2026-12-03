@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { UserRole } from "@prisma/client";
-import { authenticate } from "./authenticate";
+import { authenticate, isAuthenticatedByCookie } from "./authenticate";
 import { hasRole } from "./hasRole";
 import { onlyUsers } from "./onlyUsers";
 import { onlyInfluencers } from "./onlyInfluencers";
@@ -490,6 +490,56 @@ describe("Middlewares Layer Test Suite", () => {
                 const error = mockNext.mock.calls[0][0];
                 expect(error.statusCode).toBe(403);
             });
+        });
+    });
+
+    describe("isAuthenticatedByCookie (fluxos públicos de métricas)", () => {
+        it("deve retornar false sem consultar o banco quando o cookie kzn_auth_token está ausente", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_visitor_id=abc" };
+
+            await expect(isAuthenticatedByCookie(mockReq as Request)).resolves.toBe(false);
+            expect(jwt.verify).not.toHaveBeenCalled();
+            expect(prisma.application.findUnique).not.toHaveBeenCalled();
+        });
+
+        it("deve retornar false (silencioso) quando o token do cookie é inválido ou expirado", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_auth_token=invalido" };
+            (jwt.verify as jest.Mock).mockImplementation(() => {
+                throw new Error("JWT error");
+            });
+
+            await expect(isAuthenticatedByCookie(mockReq as Request)).resolves.toBe(false);
+        });
+
+        it("deve retornar false (silencioso) quando o token pertence a outra aplicação", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_auth_token=valido" };
+            (jwt.verify as jest.Mock).mockReturnValue({
+                sub: "user-id-1",
+                accountType: "USER",
+                applicationId: "outra-app"
+            });
+
+            await expect(isAuthenticatedByCookie(mockReq as Request)).resolves.toBe(false);
+        });
+
+        it("deve retornar true quando o cookie kzn_auth_token contém um usuário válido do tenant", async () => {
+            mockReq.headers = { origin: "http://localhost:3000", cookie: "kzn_auth_token=valido" };
+            (jwt.verify as jest.Mock).mockReturnValue({
+                sub: "user-id-1",
+                accountType: "USER",
+                role: UserRole.OWNER,
+                applicationId: "app-id-1"
+            });
+            (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+                id: "user-id-1",
+                email: "owner@test.com",
+                enterpriseId: "enterprise-id-1",
+                enterprise: { applicationId: "app-id-1" },
+                role: { role: UserRole.OWNER }
+            });
+
+            await expect(isAuthenticatedByCookie(mockReq as Request)).resolves.toBe(true);
+            expect(jwt.verify).toHaveBeenCalledWith("valido", expect.any(String), { algorithms: ["HS256"] });
         });
     });
 

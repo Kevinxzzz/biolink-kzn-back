@@ -87,7 +87,7 @@ const registerEnterprise = async (data, requestDomain) => {
         const existingCompanyPhone = await prisma_1.prisma.enterprise.findFirst({ where: { phoneNumber: data.company.phone } });
         if (existingCompanyPhone)
             throw new appError_1.AppError("Telefone da empresa já cadastrado.", 409);
-        const hashedPassword = await (0, exports.createUserValidationAndHash)(data.user.email, data.user.password);
+        const hashedPassword = await bcryptjs_1.default.hash(data.user.password, 10);
         const result = await prisma_1.prisma.$transaction(async (tx) => {
             const roleOwner = await tx.role.findFirst({
                 where: { role: "OWNER" }
@@ -222,8 +222,8 @@ const getAuthenticatedUser = async (user) => {
     }
 };
 exports.getAuthenticatedUser = getAuthenticatedUser;
-const createUserValidationAndHash = async (email, passwordString) => {
-    const existingUserEmail = await prisma_1.prisma.user.findFirst({ where: { email } });
+const createUserValidationAndHash = async (email, passwordString, enterpriseId) => {
+    const existingUserEmail = await prisma_1.prisma.user.findFirst({ where: { email, enterpriseId } });
     if (existingUserEmail)
         throw new appError_1.AppError("O e-mail informado para o usuário já está cadastrado.", 409);
     return bcryptjs_1.default.hash(passwordString, 10);

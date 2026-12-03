@@ -145,6 +145,19 @@ const updateCategoryRotationConfig = async (id, enterpriseId, data) => {
             timerInMinutes = data.timerInMinutes ?? null;
             timerStartedAt = new Date();
         }
+        else if (data.toggleType === "SCHEDULE") {
+            await tx.urlSchedule.updateMany({
+                where: {
+                    active: true,
+                    dateTime: { lte: new Date() },
+                    enterpriseUrl: { categoryId: id }
+                },
+                data: {
+                    active: false,
+                    updateAt: new Date()
+                }
+            });
+        }
         // Para MANUAL e SCHEDULE os valores permanecem nulos
         return await tx.categoryRotation.update({
             where: { categoryId: id },
@@ -180,6 +193,19 @@ const updateAllCategoriesRotationConfig = async (enterpriseId, data) => {
             timerInMinutes = data.timerInMinutes ?? null;
             timerStartedAt = new Date();
         }
+        else if (data.toggleType === "SCHEDULE") {
+            await tx.urlSchedule.updateMany({
+                where: {
+                    active: true,
+                    dateTime: { lte: new Date() },
+                    enterpriseUrl: { categoryId: { in: categoryIds } }
+                },
+                data: {
+                    active: false,
+                    updateAt: new Date()
+                }
+            });
+        }
         const result = await tx.categoryRotation.updateMany({
             where: { categoryId: { in: categoryIds } },
             data: {
@@ -195,10 +221,10 @@ const updateAllCategoriesRotationConfig = async (enterpriseId, data) => {
 };
 exports.updateAllCategoriesRotationConfig = updateAllCategoriesRotationConfig;
 const getRotationType = async (enterpriseId) => {
-    const rotation = await prisma_1.prisma.categoryRotation.findFirst({
-        where: enterpriseId ? {
+    return await prisma_1.prisma.categoryRotation.findFirst({
+        where: {
             enterpriseCategory: { enterpriseId }
-        } : undefined,
+        },
         select: {
             toggleType: true,
             limitClicks: true,
@@ -206,18 +232,6 @@ const getRotationType = async (enterpriseId) => {
             timerStartedAt: true
         }
     });
-    if (rotation) {
-        return rotation;
-    }
-    const anyRotation = await prisma_1.prisma.categoryRotation.findFirst({
-        select: {
-            toggleType: true,
-            limitClicks: true,
-            timerInMinutes: true,
-            timerStartedAt: true
-        }
-    });
-    return anyRotation;
 };
 exports.getRotationType = getRotationType;
 const getPublicCategories = async (domain) => {

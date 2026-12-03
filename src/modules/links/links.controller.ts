@@ -2,9 +2,8 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../shared/errors/appError";
 import { createLinkZod, updateLinkZod, reorderLinksZod } from "../../shared/zod/links.zod";
 import * as linksService from "./links.service";
-import { extractDomain } from "../../shared/utils/domain";
-import { resolveUserAuth } from "../../shared/middlewares/authenticate";
-import { readAuthCookie, readVisitorCookie, setVisitorCookie, parseVisitorPayload, VisitorCookiePayload } from "../../shared/utils/cookie";
+import { isAuthenticatedByCookie } from "../../shared/middlewares/authenticate";
+import { readVisitorCookie, setVisitorCookie, parseVisitorPayload, VisitorCookiePayload } from "../../shared/utils/cookie";
 
 export const create = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -112,24 +111,12 @@ export const reorder = async (req: Request, res: Response, next: NextFunction) =
 export const redirect = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const categoryId = req.params.categoryId as string;
-        const influencerSlug = req.query.influencer as string | undefined;
+        // O parâmetro `?influencer=` ainda é aceito por compatibilidade, mas é ignorado:
+        // o acesso do influenciador é contabilizado apenas na página pública (GET /influencers/public/:slug).
 
         // ─── Passo 1: Tentar resolver autenticação pelo cookie ────────────────
-        // Usa a mesma função do middleware `authenticate`, mas de forma silenciosa:
-        // ausência de cookie ou token inválido → trata como visitante, sem lançar erro.
-        let isAuthenticated = false;
-        const authToken = readAuthCookie(req);
-
-        if (authToken) {
-            try {
-                const requestDomain = extractDomain(req);
-                const user = await resolveUserAuth(authToken, requestDomain);
-                isAuthenticated = user !== null;
-            } catch {
-                // Token inválido ou expirado → trata como visitante
-                isAuthenticated = false;
-            }
-        }
+        // Silencioso: ausência de cookie ou token inválido → trata como visitante, sem lançar erro.
+        const isAuthenticated = await isAuthenticatedByCookie(req);
 
         // ─── Passo 2: Identificar visitante (se não autenticado) ─────────────
         // Se autenticado, não lemos nem gravamos o cookie de visitante.
@@ -147,7 +134,6 @@ export const redirect = async (req: Request, res: Response, next: NextFunction) 
 
         // ─── Passo 3: Delegar ao service com as flags de controle ─────────────
         const result = await linksService.processClickAndRedirect(categoryId, {
-            influencerSlug,
             shouldCountClick: !isAuthenticated,
             visitorPayload,
         });

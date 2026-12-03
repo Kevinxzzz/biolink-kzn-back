@@ -1,7 +1,22 @@
-import request from "supertest";
+import request, { Response } from "supertest";
 import app from "../app";
 import { prisma, pool } from "../shared/database/prisma";
 import { redis } from "../shared/database/redis";
+
+const INFLUENCER_COOKIE_NAME = "kzn_influencer_visitor_id";
+const VISITOR_COOKIE_NAME = "kzn_visitor_id";
+const ONE_YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
+
+function findSetCookie(response: Response, name: string): string | undefined {
+    const rawSetCookie: string | string[] | undefined = response.header["set-cookie"];
+    const setCookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
+    return setCookies.find((cookie) => cookie.startsWith(`${name}=`));
+}
+
+function toCookiePair(setCookie: string | undefined): string {
+    if (!setCookie) throw new Error("Set-Cookie esperado não foi enviado.");
+    return setCookie.split(";")[0];
+}
 
 describe("HTTP Flow: Click Deduplication & Authentication", () => {
     let enterpriseId: string;
@@ -12,6 +27,8 @@ describe("HTTP Flow: Click Deduplication & Authentication", () => {
     let token: string;
     let influencerSlug = "test-influencer";
     let influencerId: string;
+    let influencerSlug2 = "test-influencer-2";
+    let influencerId2: string;
 
     beforeAll(async () => {
         // Limpeza prévia
@@ -61,6 +78,11 @@ describe("HTTP Flow: Click Deduplication & Authentication", () => {
         });
         influencerId = influencer.id;
 
+        const influencer2 = await prisma.influencer.create({
+            data: { enterpriseId, name: "Influencer 2", slug: influencerSlug2, personalUrl: `http://${domain}/${influencerSlug2}`, counterEntries: 0, createAt: new Date(), updateAt: new Date() }
+        });
+        influencerId2 = influencer2.id;
+
         await prisma.categoryRotation.create({
             data: { categoryId, toggleType: "MANUAL", updateAt: new Date() }
         });
@@ -87,7 +109,7 @@ describe("HTTP Flow: Click Deduplication & Authentication", () => {
         });
     });
 
-    it("Visitante SEM cookie: deve gerar visitor cookie e contabilizar clique (Categoria + Influenciador)", async () => {
+    it("Visitante SEM cookie: deve gerar visitor cookie e contabilizar apenas o clique da Categoria (influenciador não é contado no redirect)", async () => {
         const response = await request(app)
             .get(`/links/redirect/${categoryId}?influencer=${influencerSlug}`)
             .set("Host", domain)
@@ -100,8 +122,9 @@ describe("HTTP Flow: Click Deduplication & Authentication", () => {
         const redisCount = await redis.get(`clicks:${enterpriseId}:${categoryId}`);
         expect(parseInt(redisCount || "0", 10)).toBe(1);
 
+        // O redirect não incrementa mais o influenciador (contabilizado apenas na página pública)
         const influencerCount = await redis.get(`influencer_clicks:${enterpriseId}:${influencerId}`);
-        expect(parseInt(influencerCount || "0", 10)).toBe(1);
+        expect(influencerCount).toBeNull();
     });
 
     it("Visitante COM cookie: deve reaproveitar ID e NÃO contabilizar segundo clique", async () => {
@@ -183,5 +206,151 @@ describe("HTTP Flow: Click Deduplication & Authentication", () => {
         expect(setCookie).toContain("HttpOnly");
         // Expires na epoch indica limpeza
         expect(setCookie).toMatch(/Expires=Thu, 01 Jan 1970 00:00:00 GMT/);
+    });
+
+    describe("Página pública do influenciador (GET /influencers/public/:slug)", () => {
+        const influencerKey = () => `influencer_clicks:${enterpriseId}:${influencerId}`;
+        const influencerKey2 = () => `influencer_clicks:${enterpriseId}:${influencerId2}`;
+        const categoryKey = () => `clicks:${enterpriseId}:${categoryId}`;
+        const readCount = async (key: string): Promise<number> => parseInt((await redis.get(key)) ?? "0", 10);
+
+        const visitInfluencerPage = (slug: string, cookie?: string) => {
+            const req = request(app).get(`/influencers/public/${slug}`).set("Host", domain);
+            return cookie ? req.set("Cookie", cookie) : req;
+        };
+
+        it("Visitante SEM cookie: deve contabilizar o acesso e gravar a cookie exclusiva dos influenciadores", async () => {
+            const response = await visitInfluencerPage(influencerSlug).expect(200);
+
+            expect(response.body.data).toMatchObject({ id: influencerId, slug: influencerSlug });
+            expect(response.body.data).not.toHaveProperty("enterpriseId");
+            expect(response.body.data).not.toHaveProperty("counterEntries");
+
+            const influencerCookie = findSetCookie(response, INFLUENCER_COOKIE_NAME);
+            expect(influencerCookie).toBeDefined();
+            expect(influencerCookie).toContain("HttpOnly");
+            expect(influencerCookie).toContain("Path=/");
+            // A página do influenciador não cria nem altera a cookie de deduplicação dos grupos
+            expect(findSetCookie(response, VISITOR_COOKIE_NAME)).toBeUndefined();
+
+            expect(await readCount(influencerKey())).toBe(1);
+            // A métrica dos grupos não é afetada pela visita à página
+            expect(await redis.get(categoryKey())).toBeNull();
+        });
+
+        it("Visitante COM cookie: acessos repetidos ao mesmo influenciador NÃO devem incrementar novamente", async () => {
+            const first = await visitInfluencerPage(influencerSlug).expect(200);
+            const cookie = toCookiePair(findSetCookie(first, INFLUENCER_COOKIE_NAME));
+
+            const second = await visitInfluencerPage(influencerSlug, cookie).expect(200);
+            await visitInfluencerPage(influencerSlug, cookie).expect(200);
+
+            expect(findSetCookie(second, INFLUENCER_COOKIE_NAME)).toBeUndefined();
+            expect(await readCount(influencerKey())).toBe(1);
+        });
+
+        it("Influenciadores diferentes: cada um deve ser contabilizado de forma independente no mesmo navegador", async () => {
+            const first = await visitInfluencerPage(influencerSlug).expect(200);
+            const cookieAfterFirst = toCookiePair(findSetCookie(first, INFLUENCER_COOKIE_NAME));
+
+            const second = await visitInfluencerPage(influencerSlug2, cookieAfterFirst).expect(200);
+            const cookieAfterSecond = toCookiePair(findSetCookie(second, INFLUENCER_COOKIE_NAME));
+
+            expect(await readCount(influencerKey())).toBe(1);
+            expect(await readCount(influencerKey2())).toBe(1);
+
+            // Com a cookie atualizada, nenhum dos dois volta a contar
+            await visitInfluencerPage(influencerSlug, cookieAfterSecond).expect(200);
+            await visitInfluencerPage(influencerSlug2, cookieAfterSecond).expect(200);
+
+            expect(await readCount(influencerKey())).toBe(1);
+            expect(await readCount(influencerKey2())).toBe(1);
+        });
+
+        it("Cookie dos grupos NÃO deve interferir: visitante que já clicou em grupo ainda tem o acesso ao influenciador contabilizado", async () => {
+            const redirect = await request(app).get(`/links/redirect/${categoryId}`).set("Host", domain).expect(302);
+            const groupCookie = toCookiePair(findSetCookie(redirect, VISITOR_COOKIE_NAME));
+
+            const response = await visitInfluencerPage(influencerSlug, groupCookie).expect(200);
+
+            expect(findSetCookie(response, INFLUENCER_COOKIE_NAME)).toBeDefined();
+            expect(findSetCookie(response, VISITOR_COOKIE_NAME)).toBeUndefined();
+            expect(await readCount(influencerKey())).toBe(1);
+            expect(await readCount(categoryKey())).toBe(1);
+        });
+
+        it("Cookie dos influenciadores NÃO deve interferir: visitante da página ainda tem o clique no grupo contabilizado", async () => {
+            const page = await visitInfluencerPage(influencerSlug).expect(200);
+            const influencerCookie = toCookiePair(findSetCookie(page, INFLUENCER_COOKIE_NAME));
+
+            const redirect = await request(app)
+                .get(`/links/redirect/${categoryId}?influencer=${influencerSlug}`)
+                .set("Host", domain)
+                .set("Cookie", influencerCookie)
+                .expect(302);
+
+            expect(findSetCookie(redirect, VISITOR_COOKIE_NAME)).toBeDefined();
+            expect(findSetCookie(redirect, INFLUENCER_COOKIE_NAME)).toBeUndefined();
+            expect(await readCount(categoryKey())).toBe(1);
+            // O redirect não incrementa novamente o influenciador
+            expect(await readCount(influencerKey())).toBe(1);
+        });
+
+        it("Fluxo completo: visita à página + clique no grupo deve contar 1 acesso ao influenciador e 1 clique na categoria", async () => {
+            const page = await visitInfluencerPage(influencerSlug).expect(200);
+            const influencerCookie = toCookiePair(findSetCookie(page, INFLUENCER_COOKIE_NAME));
+
+            await request(app)
+                .get(`/links/redirect/${categoryId}?influencer=${influencerSlug}`)
+                .set("Host", domain)
+                .set("Cookie", influencerCookie)
+                .expect(302);
+
+            expect(await readCount(influencerKey())).toBe(1);
+            expect(await readCount(categoryKey())).toBe(1);
+        });
+
+        it("Usuário AUTENTICADO: NÃO deve contabilizar o acesso nem receber cookie", async () => {
+            const response = await visitInfluencerPage(influencerSlug, `kzn_auth_token=${token}`).expect(200);
+
+            expect(response.body.data).toMatchObject({ id: influencerId });
+            expect(response.header["set-cookie"]).toBeUndefined();
+            expect(await redis.get(influencerKey())).toBeNull();
+        });
+
+        it("Usuário com token INVÁLIDO: deve ser tratado como visitante e contabilizar", async () => {
+            const response = await visitInfluencerPage(influencerSlug, "kzn_auth_token=this-is-not-a-valid-jwt").expect(200);
+
+            expect(findSetCookie(response, INFLUENCER_COOKIE_NAME)).toBeDefined();
+            expect(await readCount(influencerKey())).toBe(1);
+        });
+
+        it("Slug inexistente: deve retornar 404 sem gravar cookie nem contabilizar", async () => {
+            const response = await visitInfluencerPage("slug-que-nao-existe").expect(404);
+
+            expect(response.header["set-cookie"]).toBeUndefined();
+            expect(await redis.get(influencerKey())).toBeNull();
+            expect(await redis.get(influencerKey2())).toBeNull();
+        });
+
+        it("Expiração: a cookie dos influenciadores deve usar o mesmo Max-Age da cookie dos grupos (1 ano)", async () => {
+            const page = await visitInfluencerPage(influencerSlug).expect(200);
+            const redirect = await request(app).get(`/links/redirect/${categoryId}`).set("Host", domain).expect(302);
+
+            const influencerCookie = findSetCookie(page, INFLUENCER_COOKIE_NAME);
+            const groupCookie = findSetCookie(redirect, VISITOR_COOKIE_NAME);
+
+            expect(influencerCookie).toContain(`Max-Age=${ONE_YEAR_IN_SECONDS}`);
+            expect(groupCookie).toContain(`Max-Age=${ONE_YEAR_IN_SECONDS}`);
+        });
+
+        it("ACEITO: requisições simultâneas do mesmo navegador antes da cookie ser gravada contabilizam individualmente (limitação arquitetural)", async () => {
+            const concurrentVisits = 5;
+
+            await Promise.all(Array.from({ length: concurrentVisits }, () => visitInfluencerPage(influencerSlug).expect(200)));
+
+            // Mesmo comportamento já aceito e documentado para os grupos: não há trava SET NX por visitante
+            expect(await readCount(influencerKey())).toBe(concurrentVisits);
+        });
     });
 });

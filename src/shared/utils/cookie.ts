@@ -3,6 +3,7 @@ import { env } from "../config/env";
 
 const AUTH_COOKIE_NAME = "kzn_auth_token";
 const VISITOR_COOKIE_NAME = "kzn_visitor_id";
+const INFLUENCER_VISITOR_COOKIE_NAME = "kzn_influencer_visitor_id";
 
 /**
  * Faz o parse manual da string do header Cookie, retornando um mapa de nome → valor.
@@ -141,6 +142,74 @@ export function setVisitorCookie(res: Response, payload: VisitorCookiePayload): 
 }
 
 /**
+ * Payload da cookie de deduplicação de acessos às páginas públicas dos influenciadores.
+ * Independente de `VisitorCookiePayload` (grupos): `influencers` mapeia influencerId → timestamp (ms) do último acesso contabilizado.
+ */
+export interface InfluencerVisitorCookiePayload {
+    id: string;
+    influencers: Record<string, number>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Lê a cookie exclusiva de deduplicação de acessos aos influenciadores.
+ */
+export function readInfluencerVisitorCookie(req: Request): string | null {
+    return readCookie(req, INFLUENCER_VISITOR_COOKIE_NAME);
+}
+
+/**
+ * Valida e sanitiza a cookie de deduplicação dos influenciadores.
+ * Retorna null para Base64/JSON inválido ou formato inesperado; descarta timestamps
+ * não numéricos, negativos ou no futuro (mesmas regras da cookie dos grupos).
+ */
+export function parseInfluencerVisitorPayload(rawCookie: string | null): InfluencerVisitorCookiePayload | null {
+    if (!rawCookie) return null;
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(Buffer.from(rawCookie, "base64").toString("utf8"));
+    } catch {
+        return null;
+    }
+
+    if (!isPlainObject(parsed) || typeof parsed.id !== "string" || !isPlainObject(parsed.influencers)) {
+        return null;
+    }
+
+    const now = Date.now();
+    const influencers: Record<string, number> = {};
+
+    for (const [influencerId, timestamp] of Object.entries(parsed.influencers)) {
+        if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp >= 0 && timestamp <= now) {
+            influencers[influencerId] = timestamp;
+        }
+    }
+
+    return { id: parsed.id, influencers };
+}
+
+/**
+ * Define a cookie exclusiva de deduplicação dos influenciadores na resposta.
+ * Usa os mesmos atributos e a mesma expiração (1 ano) da cookie de visitante dos grupos.
+ */
+export function setInfluencerVisitorCookie(res: Response, payload: InfluencerVisitorCookiePayload): void {
+    const isSecure = isSecureEnvironment();
+    const serialized = Buffer.from(JSON.stringify(payload)).toString("base64");
+
+    res.cookie(INFLUENCER_VISITOR_COOKIE_NAME, serialized, {
+        httpOnly: true,
+        secure: isSecure,
+        sameSite: isSecure ? "none" : "lax",
+        path: "/",
+        maxAge: 365 * 24 * 60 * 60 * 1000, // 1 ano em ms (mesma expiração de kzn_visitor_id)
+    });
+}
+
+/**
  * Remove o cookie de autenticação na resposta (logout).
  * Os atributos devem ser idênticos aos usados em setAuthCookie para garantir a remoção.
  */
@@ -155,4 +224,4 @@ export function clearAuthCookie(res: Response): void {
     });
 }
 
-export { AUTH_COOKIE_NAME, VISITOR_COOKIE_NAME };
+export { AUTH_COOKIE_NAME, VISITOR_COOKIE_NAME, INFLUENCER_VISITOR_COOKIE_NAME };
