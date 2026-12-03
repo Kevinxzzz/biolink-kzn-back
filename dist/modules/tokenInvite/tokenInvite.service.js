@@ -128,7 +128,7 @@ const registerViaToken = async (token, requestDomain, data) => {
     if (new Date() > tokenRecord.expiresAt) {
         throw new appError_1.AppError("Este convite expirou.", 403);
     }
-    const hashedPassword = await (0, auth_service_1.createUserValidationAndHash)(data.email, data.password);
+    const hashedPassword = await (0, auth_service_1.createUserValidationAndHash)(data.email, data.password, enterpriseId);
     const result = await prisma_1.prisma.$transaction(async (tx) => {
         // Trava a linha do token concorrentemente
         await tx.$executeRaw `SELECT id FROM "enterprise_token_invite" WHERE id = ${tokenRecord.id}::uuid FOR UPDATE`;

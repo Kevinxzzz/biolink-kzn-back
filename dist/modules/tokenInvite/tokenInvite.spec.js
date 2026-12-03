@@ -155,6 +155,7 @@ describe("TokenInvite Service", () => {
                 password: "123",
                 confirmPassword: "123"
             });
+            expect(authService.createUserValidationAndHash).toHaveBeenCalledWith("test@test.com", "123", "ent-1");
             expect(mockTx.$executeRaw).toHaveBeenCalled();
             expect(mockTx.user.create).toHaveBeenCalledWith({
                 data: expect.objectContaining({

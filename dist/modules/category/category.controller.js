@@ -170,7 +170,7 @@ const updateAllCategoriesRotation = async (req, res, next) => {
 exports.updateAllCategoriesRotation = updateAllCategoriesRotation;
 const getRotationType = async (req, res, next) => {
     try {
-        const enterpriseId = req.user?.enterpriseId;
+        const enterpriseId = req.user.enterpriseId;
         const result = await categoryService.getRotationType(enterpriseId);
         return res.status(200).json({ data: result });
     }

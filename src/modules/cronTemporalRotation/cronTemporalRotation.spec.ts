@@ -270,6 +270,11 @@ describe("Temporal Rotation Module (Etapa 3) - TIMER e SCHEDULE", () => {
                 enterpriseUrl: { categoryId: "cat1" }
             }]);
 
+            mockTx.categoryRotation.findUnique.mockResolvedValueOnce({
+                categoryId: "cat1",
+                toggleType: "SCHEDULE"
+            });
+
             mockTx.urlSchedule.findUnique.mockResolvedValueOnce({
                 id: "sched1",
                 active: true,
@@ -279,6 +284,18 @@ describe("Temporal Rotation Module (Etapa 3) - TIMER e SCHEDULE", () => {
             mockTx.enterpriseUrl.findFirst.mockResolvedValueOnce({ id: "link-antigo", enterpriseId: "ent1" });
 
             await processTemporalRotations();
+
+            expect(prisma.urlSchedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({
+                    enterpriseUrl: {
+                        enterpriseCategory: {
+                            categoryRotation: {
+                                toggleType: "SCHEDULE"
+                            }
+                        }
+                    }
+                })
+            }));
 
             expect(mockTx.$executeRaw).toHaveBeenCalled();
             // Desativou antigo
@@ -310,6 +327,11 @@ describe("Temporal Rotation Module (Etapa 3) - TIMER e SCHEDULE", () => {
                 enterpriseUrl: { categoryId: "cat1" }
             }]);
 
+            mockTx.categoryRotation.findUnique.mockResolvedValueOnce({
+                categoryId: "cat1",
+                toggleType: "SCHEDULE"
+            });
+
             mockTx.urlSchedule.findUnique.mockResolvedValueOnce({
                 id: "sched1",
                 active: true,
@@ -321,6 +343,18 @@ describe("Temporal Rotation Module (Etapa 3) - TIMER e SCHEDULE", () => {
 
             await processTemporalRotations();
 
+            expect(prisma.urlSchedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({
+                    enterpriseUrl: {
+                        enterpriseCategory: {
+                            categoryRotation: {
+                                toggleType: "SCHEDULE"
+                            }
+                        }
+                    }
+                })
+            }));
+
             // NÃO muda o active dos links
             expect(mockTx.enterpriseUrl.update).not.toHaveBeenCalled();
             
@@ -328,6 +362,59 @@ describe("Temporal Rotation Module (Etapa 3) - TIMER e SCHEDULE", () => {
             expect(mockTx.urlSchedule.update).toHaveBeenCalledWith({
                 where: { id: "sched1" },
                 data: expect.objectContaining({ active: false })
+            });
+        });
+
+        it("NÃO deve processar agendamentos se no double-check a categoria não estiver mais em SCHEDULE", async () => {
+            (prisma.categoryRotation.findMany as jest.Mock).mockResolvedValueOnce([]);
+
+            const pastDate = new Date(new Date().getTime() - 5000);
+            (prisma.urlSchedule.findMany as jest.Mock).mockResolvedValueOnce([{
+                id: "sched1",
+                enterpriseUrlId: "link-agendado",
+                active: true,
+                dateTime: pastDate,
+                enterpriseUrl: { categoryId: "cat1" }
+            }]);
+
+            mockTx.categoryRotation.findUnique.mockResolvedValueOnce({
+                categoryId: "cat1",
+                toggleType: "MANUAL"
+            });
+
+            await processTemporalRotations();
+
+            expect(mockTx.$executeRaw).toHaveBeenCalled();
+            expect(mockTx.enterpriseUrl.update).not.toHaveBeenCalled();
+            expect(mockTx.urlSchedule.update).not.toHaveBeenCalled();
+        });
+
+        it("Deve consultar apenas schedules de categorias com toggleType SCHEDULE (isolamento multi-tenant)", async () => {
+            (prisma.categoryRotation.findMany as jest.Mock).mockResolvedValueOnce([]);
+            (prisma.urlSchedule.findMany as jest.Mock).mockResolvedValueOnce([]);
+
+            await processTemporalRotations();
+
+            // categoryRotation.findMany só deve ser chamado uma vez (para TIMER)
+            expect(prisma.categoryRotation.findMany).toHaveBeenCalledTimes(1);
+            expect(prisma.categoryRotation.findMany).toHaveBeenCalledWith({
+                where: { toggleType: "TIMER" }
+            });
+
+            expect(prisma.urlSchedule.findMany).toHaveBeenCalledWith({
+                where: {
+                    active: true,
+                    dateTime: { lte: expect.any(Date) },
+                    enterpriseUrl: {
+                        enterpriseCategory: {
+                            categoryRotation: {
+                                toggleType: "SCHEDULE"
+                            }
+                        }
+                    }
+                },
+                include: { enterpriseUrl: true },
+                orderBy: { dateTime: "asc" }
             });
         });
     });
